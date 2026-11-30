@@ -230,7 +230,9 @@ func exportReviewTreeWithin(ctx context.Context, objects, sha, dest string, byte
 		// Preserve checked-in dependencies in full. At most two snapshots are
 		// exported per attempt (base and merge-base), each bounded and streamed to disk.
 		if n > reviewTreeBlobLimit {
-			return reviewReportable("file %s at commit %.12s is larger than the %d MiB per-file review limit", name, sha, reviewTreeBlobLimit>>20)
+			// %q: the path comes from the pull request and may hold terminal
+			// escapes or format characters; quoting renders them visibly.
+			return reviewReportable("file %q at commit %.12s is larger than the %d MiB per-file review limit", name, sha, reviewTreeBlobLimit>>20)
 		}
 		if total+n > byteLimit {
 			return reviewReportable("the repository snapshot at commit %.12s is larger than the %d MiB review limit", sha, byteLimit>>20)

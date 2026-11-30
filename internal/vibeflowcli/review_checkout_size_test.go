@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // Opt-in replay of the real user's exact checkout, without a provider call,
@@ -183,9 +184,27 @@ func TestReviewCheckoutLargeTrackedDependenciesRemainBounded(t *testing.T) {
 	assets := gitInput([]byte(fmt.Sprintf("100644 blob %s\thuge.bin\n", oversized)), "mktree")
 	sha = gitInput([]byte(fmt.Sprintf("040000 tree %s\tassets\n", assets)), "mktree")
 	err = exportReviewTree(ctx, repo, sha, filepath.Join(t.TempDir(), "export"))
-	want := fmt.Sprintf("file assets/huge.bin at commit %.12s is larger than the 16 MiB per-file review limit", sha)
+	want := fmt.Sprintf(`file "assets/huge.bin" at commit %.12s is larger than the 16 MiB per-file review limit`, sha)
 	if reviewFailureReason(err) != want {
 		t.Fatalf("oversized file reason = %q (err %v), want %q", reviewFailureReason(err), err, want)
+	}
+
+	// A pull request controls tracked filenames. Terminal escapes, C1 controls
+	// and format characters in one must reach the diagnostic, the server
+	// reason and the runner status line only as visible escapes.
+	hostile := "a\x1b]0;owned\x07\x1b[31mred\u009b2J\u202ecod.bin"
+	sha = gitInput([]byte(fmt.Sprintf("100644 blob %s\t%s\n", oversized, hostile)), "mktree")
+	err = exportReviewTree(ctx, repo, sha, filepath.Join(t.TempDir(), "export"))
+	reason := reviewFailureReason(err)
+	want = fmt.Sprintf(`file "a\x1b]0;owned\a\x1b[31mred\u009b2J\u202ecod.bin" at commit %.12s is larger than the 16 MiB per-file review limit`, sha)
+	if reason != want {
+		t.Fatalf("hostile path reason = %q (err %v), want %q", reason, err, want)
+	}
+	status := reviewExecutionDiagnostic{Stage: "checkout", Category: "execution_failed", Reason: reason}.failure().Error()
+	for _, r := range status {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("runner status line carries raw %U: %q", r, status)
+		}
 	}
 }
 
