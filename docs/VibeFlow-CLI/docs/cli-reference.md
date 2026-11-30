@@ -292,9 +292,9 @@ SSH checkouts retain their SSH authentication transport when fetching missing co
 GHE.com accepts both `TENANT@TENANT.ghe.com:OWNER/REPO.git` and `ssh://TENANT@TENANT.ghe.com/OWNER/REPO.git`; the username must match the tenant, and embedded passwords remain forbidden.
 The head worktree is an ordinary checkout: symlinks stay symlinks, submodules are not initialized, and Git LFS content is left as pointer files.
 In the `base/` and `merge-base/` context snapshots, symlinks are exported as literal target text, submodules are recorded without downloading, and oversized input fails explicitly.
-Each context snapshot is limited to 100,000 files and 2 GiB, with a 16 MiB per-file limit.
+Each context snapshot is limited to 25,000 files and 800 MiB, with a 16 MiB per-file limit.
 A snapshot over a limit fails the attempt at checkout with a reason naming the commit and the limit.
-Up to two context snapshots use at most 4 GiB of exported source, plus the head worktree, private Git objects and review inputs.
+Up to two context snapshots use at most 1,600 MiB of exported source, plus the head worktree, private Git objects and review inputs.
 Private Git acquisition has a 2 GiB aggregate budget checked before and after each fetch and every 100 ms while fetching, including historical objects absent from the reviewed snapshots.
 Exceeding that budget stops the Git process group and fails the attempt before source export; ordinary receipt cleanup removes its private directory.
 This sampled guard can overshoot between checks and is not a hard disk quota; shared runner deployments that require a strict ceiling must also apply a filesystem or container storage quota.

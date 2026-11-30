@@ -21,8 +21,8 @@ const reviewGitObjectBudget int64 = 2 << 30
 // Each context snapshot (base, merge-base) is bounded. Blobs stream to disk,
 // so memory does not grow with the tree; the cost is temporary disk space.
 const (
-	reviewTreeByteLimit int64 = 2 << 30
-	reviewTreeFileLimit       = 100000
+	reviewTreeByteLimit int64 = 800 << 20
+	reviewTreeFileLimit       = 25000
 	reviewTreeBlobLimit int64 = 16 << 20
 )
 

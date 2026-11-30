@@ -211,7 +211,7 @@ func TestReviewCheckoutLargeTrackedDependenciesRemainBounded(t *testing.T) {
 // The snapshot limits are exact, and a violation names the commit and the
 // limit as a reportable reason instead of failing the review silently.
 func TestReviewCheckoutSnapshotLimitsAreExactAndReported(t *testing.T) {
-	if reviewTreeByteLimit != 2<<30 || reviewTreeFileLimit != 100000 || reviewTreeBlobLimit != 16<<20 {
+	if reviewTreeByteLimit != 800<<20 || reviewTreeFileLimit != 25000 || reviewTreeBlobLimit != 16<<20 {
 		t.Fatalf("snapshot limits = %d bytes, %d files, %d bytes per file", reviewTreeByteLimit, reviewTreeFileLimit, reviewTreeBlobLimit)
 	}
 	repo := t.TempDir()
