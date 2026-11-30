@@ -341,18 +341,32 @@ func startVeraHistoryPane(tmux *TmuxManager, meta SessionMeta, listener string) 
 	out, _ := tmux.run("list-panes", "-t", listener, "-F", "#{pane_id}\t#{pane_dead}\t#{@vibeflow_vera_history}")
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		if f := strings.Split(line, "\t"); len(f) == 3 && f[2] == "1" {
-			if f[1] != "1" {
-				return nil
+			if f[1] == "1" {
+				if _, err := tmux.run("respawn-pane", "-t", f[0], "-c", meta.WorkingDir, command); err != nil {
+					return err
+				}
 			}
-			_, err := tmux.run("respawn-pane", "-t", f[0], "-c", meta.WorkingDir, command)
-			return err
+			return recordVeraHistoryCommand(tmux, f[0], command)
 		}
 	}
 	out, err = tmux.run(veraHistorySplitArgs(listener, meta.WorkingDir, command)...)
 	if err != nil {
 		return fmt.Errorf("open Vera's review history pane: %w: %s", err, strings.TrimSpace(out))
 	}
-	_, err = tmux.run("set-option", "-p", "-t", strings.TrimSpace(out), "@vibeflow_vera_history", "1")
+	pane := strings.TrimSpace(out)
+	if _, err = tmux.run("set-option", "-p", "-t", pane, "@vibeflow_vera_history", "1"); err != nil {
+		return err
+	}
+	return recordVeraHistoryCommand(tmux, pane, command)
+}
+
+// veraHistoryCommandOption keeps the history pane's exact command, so a
+// workbench can show its own copy of the list. tmux re-quotes
+// #{pane_start_command}; an option value is stored literally.
+const veraHistoryCommandOption = "@vibeflow_vera_history_command"
+
+func recordVeraHistoryCommand(tmux *TmuxManager, pane, command string) error {
+	_, err := tmux.run("set-option", "-p", "-t", pane, veraHistoryCommandOption, command)
 	return err
 }
 
