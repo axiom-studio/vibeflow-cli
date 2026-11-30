@@ -156,40 +156,85 @@ func TestReviewCheckoutLargeTrackedDependenciesRemainBounded(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	blob := gitInput(make([]byte, 16<<20), "hash-object", "-w", "--stdin")
-	small := gitInput([]byte("x"), "hash-object", "-w", "--stdin")
+	blob := gitInput(make([]byte, reviewTreeBlobLimit), "hash-object", "-w", "--stdin")
+	oversized := gitInput(make([]byte, reviewTreeBlobLimit+1), "hash-object", "-w", "--stdin")
+	// 33 files of 16 MiB is 528 MiB: above the former 512 MiB snapshot limit
+	// that rejected real repositories, well under the current one.
 	var entries strings.Builder
-	for i := 0; i < 32; i++ {
+	for i := 0; i < 33; i++ {
 		fmt.Fprintf(&entries, "100644 blob %s\tdependency%02d.bin\n", blob, i)
 	}
-	for _, extra := range []bool{false, true} {
-		t.Run(fmt.Sprintf("extra_byte_%t", extra), func(t *testing.T) {
-			input := entries.String()
-			if extra {
-				input += fmt.Sprintf("100644 blob %s\tlast.bin\n", small)
-			}
-			vendor := gitInput([]byte(input), "mktree")
-			tree := gitInput([]byte(fmt.Sprintf("040000 tree %s\tvendor\n", vendor)), "mktree")
+	sha := gitInput([]byte(fmt.Sprintf("040000 tree %s\tvendor\n", gitInput([]byte(entries.String()), "mktree"))), "mktree")
+	dest := filepath.Join(t.TempDir(), "export")
+	if err := exportReviewTree(ctx, repo, sha, dest); err != nil {
+		t.Fatalf("528 MiB tracked dependency tree rejected: %v", err)
+	}
+	files, err := os.ReadDir(filepath.Join(dest, "vendor"))
+	if err != nil || len(files) != 33 {
+		t.Fatalf("tracked dependencies omitted: %d %v", len(files), err)
+	}
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil || info.Size() != reviewTreeBlobLimit {
+			t.Fatalf("tracked dependency truncated: %s %v", file.Name(), err)
+		}
+	}
+
+	assets := gitInput([]byte(fmt.Sprintf("100644 blob %s\thuge.bin\n", oversized)), "mktree")
+	sha = gitInput([]byte(fmt.Sprintf("040000 tree %s\tassets\n", assets)), "mktree")
+	err = exportReviewTree(ctx, repo, sha, filepath.Join(t.TempDir(), "export"))
+	want := fmt.Sprintf("file assets/huge.bin at commit %.12s is larger than the 16 MiB per-file review limit", sha)
+	if reviewFailureReason(err) != want {
+		t.Fatalf("oversized file reason = %q (err %v), want %q", reviewFailureReason(err), err, want)
+	}
+}
+
+// The snapshot limits are exact, and a violation names the commit and the
+// limit as a reportable reason instead of failing the review silently.
+func TestReviewCheckoutSnapshotLimitsAreExactAndReported(t *testing.T) {
+	if reviewTreeByteLimit != 2<<30 || reviewTreeFileLimit != 100000 || reviewTreeBlobLimit != 16<<20 {
+		t.Fatalf("snapshot limits = %d bytes, %d files, %d bytes per file", reviewTreeByteLimit, reviewTreeFileLimit, reviewTreeBlobLimit)
+	}
+	repo := t.TempDir()
+	reviewTestGit(t, repo, "init", "--bare")
+	ctx := context.Background()
+	gitInput := func(input string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v: %s", args[0], err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	blob := gitInput("0123456789", "hash-object", "-w", "--stdin")
+	sha := gitInput(fmt.Sprintf("100644 blob %s\ta.txt\n100644 blob %s\tb.txt\n100644 blob %s\tc.txt\n", blob, blob, blob), "mktree")
+	for _, tc := range []struct {
+		name   string
+		bytes  int64
+		files  int
+		reason string
+	}{
+		{"exact limits", 30, 3, ""},
+		{"one byte over", 29, 3, fmt.Sprintf("the repository snapshot at commit %.12s is larger than the 0 MiB review limit", sha)},
+		{"one file over", 30, 2, fmt.Sprintf("the repository snapshot at commit %.12s has 3 files, more than the 2-file review limit", sha)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dest := filepath.Join(t.TempDir(), "export")
-			err := exportReviewTree(ctx, repo, tree, dest)
-			if extra {
-				if err == nil || !strings.Contains(err.Error(), "bounded input size") {
-					t.Fatalf("tree larger than 512 MiB was not rejected: %v", err)
+			err := exportReviewTreeWithin(ctx, repo, sha, dest, tc.bytes, tc.files)
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatalf("tree within limits rejected: %v", err)
+				}
+				files, err := os.ReadDir(dest)
+				if err != nil || len(files) != 3 {
+					t.Fatalf("exported %d files (%v), want 3", len(files), err)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("512 MiB tracked dependency tree rejected: %v", err)
-			}
-			files, err := os.ReadDir(filepath.Join(dest, "vendor"))
-			if err != nil || len(files) != 32 {
-				t.Fatalf("tracked dependencies omitted: %d %v", len(files), err)
-			}
-			for _, file := range files {
-				info, err := file.Info()
-				if err != nil || info.Size() != 16<<20 {
-					t.Fatalf("tracked dependency truncated: %s %v", file.Name(), err)
-				}
+			if got := reviewFailureReason(err); got != tc.reason {
+				t.Fatalf("reason = %q (err %v), want %q", got, err, tc.reason)
 			}
 		})
 	}
