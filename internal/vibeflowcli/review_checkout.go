@@ -18,6 +18,14 @@ import (
 
 const reviewGitObjectBudget int64 = 2 << 30
 
+// Each context snapshot (base, merge-base) is bounded. Blobs stream to disk,
+// so memory does not grow with the tree; the cost is temporary disk space.
+const (
+	reviewTreeByteLimit int64 = 800 << 20
+	reviewTreeFileLimit       = 25000
+	reviewTreeBlobLimit int64 = 16 << 20
+)
+
 func reviewSHA(s string) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil && (len(s) == 40 || len(s) == 64) && strings.ToLower(s) == s
@@ -152,6 +160,10 @@ func fetchReviewObjects(ctx context.Context, objects, remote, sha string, budget
 // filters, submodules or attributes. git archive would silently omit
 // export-ignore paths.
 func exportReviewTree(ctx context.Context, objects, sha, dest string) error {
+	return exportReviewTreeWithin(ctx, objects, sha, dest, reviewTreeByteLimit, reviewTreeFileLimit)
+}
+
+func exportReviewTreeWithin(ctx context.Context, objects, sha, dest string, byteLimit int64, fileLimit int) error {
 	list, err := reviewGit(ctx, objects, "ls-tree", "-rz", "--full-tree", sha)
 	if err != nil {
 		return err
@@ -160,8 +172,8 @@ func exportReviewTree(ctx context.Context, objects, sha, dest string) error {
 		return err
 	}
 	entries := bytes.Split(bytes.TrimSuffix(list, []byte{0}), []byte{0})
-	if len(entries) > 20000 {
-		return fmt.Errorf("review tree exceeds 20000 files")
+	if len(entries) > fileLimit {
+		return reviewReportable("the repository snapshot at commit %.12s has %d files, more than the %d-file review limit", sha, len(entries), fileLimit)
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", objects, "cat-file", "--batch")
 	cmd.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
@@ -212,10 +224,18 @@ func exportReviewTree(ctx context.Context, objects, sha, dest string) error {
 			return fmt.Errorf("unexpected git object")
 		}
 		n, err := strconv.ParseInt(meta[2], 10, 64)
+		if err != nil || n < 0 {
+			return fmt.Errorf("unexpected git object size")
+		}
 		// Preserve checked-in dependencies in full. At most two snapshots are
-		// exported per attempt (base and merge-base), each bounded to 512 MiB and streamed to disk.
-		if err != nil || n < 0 || n > 16<<20 || total+n > 512<<20 {
-			return fmt.Errorf("review tree exceeds bounded input size")
+		// exported per attempt (base and merge-base), each bounded and streamed to disk.
+		if n > reviewTreeBlobLimit {
+			// %q: the path comes from the pull request and may hold terminal
+			// escapes or format characters; quoting renders them visibly.
+			return reviewReportable("file %q at commit %.12s is larger than the %d MiB per-file review limit", name, sha, reviewTreeBlobLimit>>20)
+		}
+		if total+n > byteLimit {
+			return reviewReportable("the repository snapshot at commit %.12s is larger than the %d MiB review limit", sha, byteLimit>>20)
 		}
 		total += n
 		path := filepath.Join(dest, name)
