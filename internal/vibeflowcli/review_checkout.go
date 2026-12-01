@@ -362,6 +362,9 @@ func prepareReviewCheckout(ctx context.Context, source, root string, execution *
 			return reviewReportable("commit %.12s is missing after fetching it from %s/%s", item.sha, host, strings.ToLower(item.name))
 		}
 	}
+	if err := checkReviewRepositorySize(ctx, objects, round.HeadSHA, execution); err != nil {
+		return err
+	}
 	return finishReviewCheckout(ctx, root, objects, round.BaseSHA, round.HeadSHA)
 }
 
@@ -410,6 +413,9 @@ func prepareAzureReviewCheckout(ctx context.Context, source, root string, execut
 		if _, err = reviewGit(ctx, objects, "cat-file", "-e", sha+"^{commit}"); err != nil {
 			return err
 		}
+	}
+	if err := checkReviewRepositorySize(ctx, objects, round.HeadSHA, execution); err != nil {
+		return err
 	}
 	return finishReviewCheckout(ctx, root, objects, round.BaseSHA, round.HeadSHA)
 }
@@ -466,6 +472,48 @@ func reviewAzureRemoteIdentity(raw string) (string, string, error) {
 		return "", "", invalid
 	}
 	return strings.ToLower(u.Hostname()), strings.ToLower(project + "/" + repo), nil
+}
+
+// checkReviewRepositorySize measures the head before anything is exported and
+// lets the cloud decide whether the organization's plan reviews a repository
+// of that size. Only the numbers leave the machine.
+func checkReviewRepositorySize(ctx context.Context, objects, headSHA string, execution *reviewExecution) error {
+	if execution == nil || execution.checkRepositorySize == nil {
+		return nil
+	}
+	bytes, files, err := reviewTreeSize(ctx, objects, headSHA)
+	if err != nil {
+		return &reviewReportableError{msg: fmt.Sprintf("could not measure the repository at commit %.12s", headSHA), err: err}
+	}
+	return execution.checkRepositorySize(ctx, headSHA, bytes, files)
+}
+
+// reviewTreeSize is a commit's tracked files and their total size, read from
+// the tree without exporting it. Submodule entries are not files here.
+func reviewTreeSize(ctx context.Context, objects, sha string) (int64, int, error) {
+	out, err := reviewGit(ctx, objects, "ls-tree", "-r", "-l", "-z", sha)
+	if err != nil {
+		return 0, 0, err
+	}
+	var bytes int64
+	files := 0
+	for _, entry := range strings.Split(string(out), "\x00") {
+		meta, _, ok := strings.Cut(entry, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 4 || fields[1] != "blob" {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[3], 10, 64)
+		if err != nil || size < 0 {
+			return 0, 0, fmt.Errorf("unexpected tree entry size %q", fields[3])
+		}
+		bytes += size
+		files++
+	}
+	return bytes, files, nil
 }
 
 func finishReviewCheckout(ctx context.Context, root, objects, baseSHA, headSHA string) error {

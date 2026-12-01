@@ -24,6 +24,10 @@ import (
 	"time"
 )
 
+// reviewWatchFailed, when set by a test, receives each /fail reason the fake
+// server gets.
+var reviewWatchFailed func(reason string)
+
 // reviewWatchServer serves one claimable review per repository link. claims
 // counts claims per link; results counts accepted results.
 func reviewWatchServer(t *testing.T, executions map[int64]*reviewExecution) (server *httptest.Server, claims map[int64]*atomic.Int64, results *atomic.Int64) {
@@ -69,6 +73,17 @@ func reviewWatchServer(t *testing.T, executions map[int64]*reviewExecution) (ser
 			json.NewEncoder(w).Encode(executions[link])
 		case strings.HasSuffix(r.URL.Path, "/renew"):
 			json.NewEncoder(w).Encode(executions[link])
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/repository-size") && executions[link].RepositorySizeCheck:
+			// The plan refuses every repository; only a claim that asked for
+			// the report may send it.
+			fmt.Fprint(w, `{"allowed":false,"reason":"this repository is over the plan limit"}`)
+		case strings.HasSuffix(r.URL.Path, "/fail") && reviewWatchFailed != nil:
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			reviewWatchFailed(body.Reason)
+			w.WriteHeader(204)
 		case strings.HasSuffix(r.URL.Path, "/brief"):
 			json.NewEncoder(w).Encode(reviewBrief{RoundID: executions[link].Attempt.Round.ID, Digest: hex.EncodeToString(digest[:]), Content: json.RawMessage(`{}`)})
 		case strings.HasSuffix(r.URL.Path, "/result"):
@@ -933,5 +948,36 @@ func TestReviewWatchDraftPullRequestStopsAtOnce(t *testing.T) {
 	}
 	if claims[7].Load() != 1 || results.Load() != 0 || time.Since(started) > 30*time.Second {
 		t.Errorf("claims=%d results=%d took %s", claims[7].Load(), results.Load(), time.Since(started))
+	}
+}
+
+// A server that asks for the repository size gets it before the head is
+// exported, and its refusal fails the attempt with the server's reason
+// before any harness starts.
+func TestReviewWatchReportsRepositorySizeWhenAsked(t *testing.T) {
+	withTempRoot(t)
+	repo, e := reviewTestRepo(t)
+	e.RepositorySizeCheck = true
+	var failures []string
+	var mu sync.Mutex
+	reviewWatchFailed = func(reason string) { mu.Lock(); failures = append(failures, reason); mu.Unlock() }
+	t.Cleanup(func() { reviewWatchFailed = nil })
+	server, claims, results := reviewWatchServer(t, map[int64]*reviewExecution{7: e})
+	provider := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(provider, []byte("#!/bin/sh\necho HARNESS-RAN\nexit 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := singleSlotConfig()
+	cfg.ServerURL, cfg.APIToken = server.URL, "size-api-canary"
+	cfg.Providers["claude"] = Provider{Binary: provider}
+	if err := SaveConfig(cfg, ConfigPath()); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	runReviewWatch(context.Background(), &out, "--project", "1", "--repo", repo, "--repository-link", "7", "--provider", "claude", "--name", "size-test", "--once")
+	mu.Lock()
+	defer mu.Unlock()
+	if claims[7].Load() != 1 || results.Load() != 0 || len(failures) != 1 || failures[0] != "review failed at checkout (execution_failed): this repository is over the plan limit" || strings.Contains(out.String(), "HARNESS-RAN") {
+		t.Fatalf("claims=%d results=%d failures=%q\n%s", claims[7].Load(), results.Load(), failures, out.String())
 	}
 }

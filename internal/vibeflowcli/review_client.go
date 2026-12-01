@@ -85,10 +85,19 @@ type reviewExecution struct {
 	// the PR is a trusted author's, from the repository's own branches
 	// (axiomcloud #4504). Older servers omit it; see reviewCheckPolicyFor.
 	AllowExecution *bool `json:"allow_execution,omitempty"`
+	// RepositorySizeCheck asks the runner to report the head's size before
+	// exporting it, so the cloud can apply the organization's plan limit.
+	// Older servers omit it and have no endpoint to report to.
+	RepositorySizeCheck bool `json:"repository_size_check,omitempty"`
 	// budgetDeadline is the attempt's effective deadline, including a local
 	// --timeout, set by the watcher before the task is written.
 	budgetDeadline time.Time
-	Attempt        struct {
+	// checkRepositorySize, set by the watcher for reviews, reports the head's
+	// measured size to the cloud before it is exported; the cloud decides
+	// whether the organization's plan reviews it (axiomcloud #7755). Nil
+	// skips the check.
+	checkRepositorySize func(ctx context.Context, headSHA string, bytes int64, files int) error
+	Attempt             struct {
 		ID             string `json:"id"`
 		RunnerID       string `json:"runner_id"`
 		SessionID      string `json:"session_id"`
