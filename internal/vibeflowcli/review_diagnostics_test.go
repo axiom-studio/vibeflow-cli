@@ -105,7 +105,7 @@ func TestReviewCheckoutFailureNeverReportsLocalPaths(t *testing.T) {
 		t.Skipf("runner root is writable here (running as root?): %v", err)
 	}
 	d := reviewExecutionDiagnostic{Stage: "checkout", Category: "execution_failed", Reason: reviewFailureReason(err)}
-	if got := d.failure().Error(); strings.Contains(got, "runner-root-canary") || got != "review failed at checkout (execution_failed); see the private last-provider-diagnostic.json" {
+	if got := d.failure().Error(); strings.Contains(got, "runner-root-canary") || got != "review failed at checkout (execution_failed); see last-provider-diagnostic.json in this runner's folder: ~/.vibeflow-cli/review-runners/<runner>/ by default, or <root>/review-runners/<runner>/ with --root or VIBEFLOW_ROOT" {
 		t.Fatalf("failure reported to VibeFlow = %q", got)
 	}
 	e.Review.ProviderHost = "bitbucket.org"

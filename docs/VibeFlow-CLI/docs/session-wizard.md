@@ -46,6 +46,7 @@ The PR under review now is marked with `▶` and the selected PR with `>`; the l
 While Vera listens, its left pane does not echo keys: ↑/↓, j/k, PgUp/PgDn, Home/End, Enter and Esc typed there move and open the history list, and Ctrl-C still stops Vera.
 The listener prints that hint, `↑/↓ browse reviews · Enter opens a review · Ctrl-C stops Vera`, each time it starts listening.
 The history pane takes the same keys and the mouse directly; the Vera session turns tmux mouse support on for itself only, so a click selects a row and a click on the selected row opens it.
+In the workbench (m/M) and in VS Code, Vera's listener shows the same history list on its right; the workbench runs its own copy of the list and closes it when the workbench is dismissed. VS Code gives Vera a window of her own, `Vera · <project>`, so opening her session shows her and the list together instead of zooming one pane.
 Enter opens the selected review in a tmux popup (90% wide, 85% high; tmux 3.2 or later, with an attached client) showing the PR title and link, outcome, rounds used of the limit, last reviewed head, summary and every finding with its state, severity, location, title, trigger, impact, evidence and verification.
 The popup scrolls with the same keys and closes with q or Esc.
 Without popups, the same view replaces the list inside the history pane until Esc.

@@ -321,6 +321,15 @@ func TestVeraWizardConfirmCreatesListenerSession(t *testing.T) {
 	if registrations.Load() != 0 {
 		t.Fatal("the TUI itself registered a runner; only the listener may")
 	}
+	// A history list started by an older CLI has no recorded command; the
+	// restart below records it on the still-running pane.
+	panes, err := m.tmux.run("list-panes", "-t", meta.TmuxSession, "-F", "#{pane_id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.tmux.run("set-option", "-p", "-u", "-t", strings.Fields(panes)[1], veraHistoryCommandOption); err != nil {
+		t.Fatal(err)
+	}
 	// Restart re-runs the same command in the exited pane.
 	if _, err := m.tmux.run("respawn-pane", "-k", "-t", meta.TmuxSession, "true"); err != nil {
 		t.Fatal(err)
@@ -366,6 +375,11 @@ func assertVeraPanes(t *testing.T, tm *TmuxManager, session, listener, history s
 	window, _ := strconv.Atoi(right[2])
 	if right[0] == "0" || right[3] != "0" || right[4] != "" || strings.Trim(right[5], `"`) != history || window == 0 || width*100/window < 27 || width*100/window > 33 {
 		t.Fatalf("right pane is not the 30%% history list: %q", lines[1])
+	}
+	// A workbench shows its copy of the list from this exact command.
+	recorded, err := tm.run("list-panes", "-t", session, "-F", "#{"+veraHistoryCommandOption+"}")
+	if rows := strings.Split(strings.TrimRight(recorded, "\n"), "\n"); err != nil || len(rows) != 2 || rows[0] != "" || rows[1] != history {
+		t.Fatalf("history command not recorded on the history pane: %q %v", recorded, err)
 	}
 }
 

@@ -149,6 +149,15 @@ func (n *vscodeNavigation) navigate(ctx context.Context, req vscodeNavigationReq
 	}
 }
 
+// vscodeWindowLabel names a session's workbench window: its project, marked
+// for Vera, whose window is her own.
+func vscodeWindowLabel(m SessionMeta, project string) string {
+	if m.Vera != nil {
+		return "Vera · " + project
+	}
+	return project
+}
+
 // Project IDs win. Older name-only records join an ID group only when the
 // name maps unambiguously, matching Agent Fleet's grouping rules.
 func vscodeProjectKeys(metas []SessionMeta) map[string]string {
@@ -175,6 +184,11 @@ func vscodeProjectKeys(metas []SessionMeta) map[string]string {
 			key = fmt.Sprintf("id:%d", id)
 		} else if m.Project == "" {
 			key = "dir:" + m.WorkingDir
+		}
+		// Vera gets a window of her own so her session view can show the
+		// review history beside her, as in the CLI, without zooming.
+		if m.Vera != nil {
+			key = "vera:" + m.TmuxSession
 		}
 		keys[m.TmuxSession] = key
 	}
@@ -219,7 +233,7 @@ func (n *vscodeNavigation) open(req vscodeNavigationRequest) error {
 			if label == "" {
 				label = filepath.Base(m.WorkingDir)
 			}
-			projects = append(projects, WorkbenchProject{Label: sanitizeWorkbenchTitle(label)})
+			projects = append(projects, WorkbenchProject{Label: sanitizeWorkbenchTitle(vscodeWindowLabel(m, label))})
 		}
 		projects[i].Sessions = append(projects[i].Sessions, m.TmuxSession)
 		titles[m.TmuxSession] = workbenchHeader(m.Persona, m.Project, m.Branch)
@@ -265,6 +279,13 @@ func (n *vscodeNavigation) focusLocked(req vscodeNavigationRequest) error {
 			return err
 		}
 	}
+	history := false
+	for _, src := range n.comp.sources {
+		if src.name == req.Session {
+			history = src.historyCopy != ""
+			break
+		}
+	}
 	if n.tmux.paneDead(pane) {
 		return fmt.Errorf("session %q has exited; return to the CLI menu to restart it", req.Session)
 	}
@@ -288,7 +309,9 @@ func (n *vscodeNavigation) focusLocked(req vscodeNavigationRequest) error {
 	if _, err := n.tmux.run("select-pane", "-t", pane); err != nil {
 		return fmt.Errorf("focus session pane: %w", err)
 	}
-	if req.View == "session" {
+	// Vera's own window holds only her and her review history: zooming
+	// would hide the list.
+	if req.View == "session" && !history {
 		if _, err := n.tmux.run("resize-pane", "-Z", "-t", pane); err != nil {
 			return fmt.Errorf("focus session view: %w", err)
 		}
@@ -346,7 +369,7 @@ func (n *vscodeNavigation) addSessionLocked(name string) (string, error) {
 		win := n.windows[keys[name]]
 		placeholder := ""
 		if win == "" {
-			out, err := n.tmux.run("new-window", "-d", "-P", "-F", "#{window_id}", "-t", n.comp.holder, "-n", sanitizeWorkbenchTitle(m.Project))
+			out, err := n.tmux.run("new-window", "-d", "-P", "-F", "#{window_id}", "-t", n.comp.holder, "-n", sanitizeWorkbenchTitle(vscodeWindowLabel(m, m.Project)))
 			if err != nil {
 				return "", fmt.Errorf("add project to workbench: %w", err)
 			}
@@ -366,6 +389,8 @@ func (n *vscodeNavigation) addSessionLocked(name string) (string, error) {
 		if placeholder != "" {
 			_, _ = n.tmux.run("kill-pane", "-t", placeholder)
 		}
+		// A Vera launched while the workbench is open shows her history too.
+		n.comp.showWorkbenchHistories()
 		n.windows[keys[name]] = win
 		return pane, nil
 	}

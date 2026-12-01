@@ -172,7 +172,9 @@ func (d reviewExecutionDiagnostic) failure() error {
 	if d.Reason != "" {
 		return fmt.Errorf("review failed at %s (%s%s): %s", d.Stage, d.Category, detail, d.Reason)
 	}
-	return fmt.Errorf("review failed at %s (%s%s); see the private last-provider-diagnostic.json", d.Stage, d.Category, detail)
+	// The location is a fixed pattern: this text reaches VibeFlow, so it must
+	// never carry the real local path.
+	return fmt.Errorf("review failed at %s (%s%s); see last-provider-diagnostic.json in this runner's folder: ~/.vibeflow-cli/review-runners/<runner>/ by default, or <root>/review-runners/<runner>/ with --root or VIBEFLOW_ROOT", d.Stage, d.Category, detail)
 }
 
 // reviewReportableError is a failure whose message was written to be sent to

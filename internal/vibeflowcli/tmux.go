@@ -673,6 +673,9 @@ type workbenchSource struct {
 	paneID string            // pane id, stable across join/break (e.g. "%4")
 	status map[string]string // captured status-bar options to re-apply
 	kept   bool              // the session outlived the join (Vera's history pane stayed)
+	// history is the command of Vera's review history list beside the pane,
+	// shown in the workbench as a copy (historyCopy) so the original stays.
+	history, historyDir, historyCopy string
 }
 
 // WorkbenchComposition is a live pane-join workbench. Restore returns every
@@ -779,6 +782,7 @@ func (tm *TmuxManager) ComposeWorkbench(names []string, titles map[string]string
 	// tile them into a grid and add the bordered chrome + shortcut hint.
 	_, _ = tm.run("kill-pane", "-t", placeholder)
 	_, _ = tm.run(tiledLayoutArgs(holder)...)
+	comp.showWorkbenchHistories()
 	tm.configureWorkbenchChrome(holder, workbenchHintSingle)
 	return comp, nil
 }
@@ -868,6 +872,7 @@ func (tm *TmuxManager) composeInto(target string, sessions []string, titles map[
 			return err
 		}
 		status := tm.captureSessionStatus(full)
+		history, historyDir := tm.veraHistoryBeside(pid)
 		if comp.trackOrigins {
 			if _, err := tm.run("set-option", "-p", "-t", pid, "@vibeflow_session", full); err != nil {
 				return fmt.Errorf("record workbench origin for %q: %w", full, err)
@@ -884,10 +889,65 @@ func (tm *TmuxManager) composeInto(target string, sessions []string, titles map[
 		// configureWorkbenchBorders) so the running agent's OSC pane-title
 		// writes cannot overwrite it.
 		_, _ = tm.run("set-option", "-p", "-t", pid, "@vfheader", title)
-		comp.sources = append(comp.sources, workbenchSource{name: full, paneID: pid, status: status, kept: tm.HasSession(full)})
+		comp.sources = append(comp.sources, workbenchSource{name: full, paneID: pid, status: status, kept: tm.HasSession(full), history: history, historyDir: historyDir})
 		_, _ = tm.run(tiledLayoutArgs(target)...)
 	}
 	return nil
+}
+
+// workbenchHistoryOption marks the workbench's own copy of a Vera review
+// history list. It also carries the placeholder marker: the copy is
+// disposable, and Restore removes it before returning the panes.
+const workbenchHistoryOption = "@vibeflow_workbench_history"
+
+// veraHistoryBeside returns the command and directory of the live review
+// history list in the listener pane's window, or "" for any other pane.
+func (tm *TmuxManager) veraHistoryBeside(listener string) (command, dir string) {
+	out, err := tm.run("list-panes", "-t", listener, "-F", "#{pane_dead}\t#{@vibeflow_vera_history}\t#{pane_current_path}\t#{"+veraHistoryCommandOption+"}")
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if f := strings.SplitN(line, "\t", 4); len(f) == 4 && f[0] == "0" && f[1] == "1" && f[3] != "" {
+			return f[3], f[2]
+		}
+	}
+	return "", ""
+}
+
+// showWorkbenchHistories splits a copy of each joined Vera listener's review
+// history list on its right, as in Vera's own window. Call it once a window's
+// layout is final: tiling would squeeze the copy into a grid cell. It is best
+// effort: a missing list must never stop the workbench from opening.
+func (c *WorkbenchComposition) showWorkbenchHistories() {
+	for i := range c.sources {
+		s := &c.sources[i]
+		if s.history == "" || s.historyCopy != "" {
+			continue
+		}
+		out, err := c.tm.run(veraHistorySplitArgs(s.paneID, s.historyDir, s.history)...)
+		if err != nil {
+			continue
+		}
+		s.historyCopy = strings.TrimSpace(out)
+		for _, opt := range [][2]string{{"@vibeflow_vera_history", "1"}, {workbenchHistoryOption, "1"}, {workbenchPlaceholderOption, "1"}, {"@vfheader", "Vera · review history"}} {
+			_, _ = c.tm.run("set-option", "-p", "-t", s.historyCopy, opt[0], opt[1])
+		}
+	}
+}
+
+// removeWorkbenchHistories closes every history copy in the holder, including
+// copies left by a crashed workbench that no source records.
+func (c *WorkbenchComposition) removeWorkbenchHistories() {
+	out, _ := c.tm.run("list-panes", "-s", "-t", c.holder, "-F", "#{pane_id}\t#{"+workbenchHistoryOption+"}")
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if pane, marker, _ := strings.Cut(line, "\t"); marker == "1" {
+			_, _ = c.tm.run("kill-pane", "-t", pane)
+		}
+	}
+	for i := range c.sources {
+		c.sources[i].historyCopy = ""
+	}
 }
 
 // configureWorkbenchBorders enables a labeled top border on every pane of the
@@ -1067,6 +1127,7 @@ func (tm *TmuxManager) composeProjectWorkbench(projects []WorkbenchProject, sele
 		}
 		_, _ = tm.run("kill-pane", "-t", placeholder)
 		_, _ = tm.run(tiledLayoutArgs(win)...)
+		comp.showWorkbenchHistories()
 		if p.Label == selectLabel {
 			selectTarget = win
 		}
@@ -1089,6 +1150,7 @@ func (tm *TmuxManager) composeProjectWorkbench(projects []WorkbenchProject, sele
 func (c *WorkbenchComposition) Restore() error {
 	tm := c.tm
 	var firstErr error
+	c.removeWorkbenchHistories()
 	for _, s := range c.sources {
 		if c.trackOrigins {
 			owner, err := tm.run("display-message", "-p", "-t", s.paneID, "#{session_name}")
