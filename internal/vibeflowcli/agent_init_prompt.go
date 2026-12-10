@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -296,6 +297,37 @@ func AppendCodexGatewayProviderFlags(baseCommand, providerKey string, env map[st
 		}
 	}
 	return baseCommand
+}
+
+// AppendCodexRequiredMCPFlag marks the VibeFlow MCP server required for a
+// Codex vibeflow session, so the init prompt never runs without its tools.
+//
+// Codex (>= 0.154) starts the first turn before MCP servers finish starting
+// and leaves their tools out of it, and (>= 0.160) its TUI attaches to a
+// shared background server whose environment can predate MCP_TOKEN. One -c
+// override fixes both: Codex waits for a required server, and any -c override
+// runs it without the shared server, on the pane's environment.
+//
+// The flag is added only when the Codex config defines serverName (an
+// override for an undefined server is a fatal Codex config error) and never
+// under OpenShell, whose Codex config is not the host's. It is never written
+// to config.toml: there, a missing MCP_TOKEN would stop plain codex starting.
+func AppendCodexRequiredMCPFlag(baseCommand, providerKey, serverName string, env map[string]string, sandboxed bool) string {
+	if providerKey != "codex" || sandboxed {
+		return baseCommand
+	}
+	if serverName == "" {
+		serverName = DefaultMCPToolName
+	}
+	codexHome := env["CODEX_HOME"]
+	if codexHome == "" {
+		codexHome = os.Getenv("CODEX_HOME")
+	}
+	names, err := codexMCPServerNames(map[string]string{"CODEX_HOME": codexHome})
+	if err != nil || !slices.Contains(names, serverName) {
+		return baseCommand
+	}
+	return baseCommand + " -c " + codexConfigBoolArg("mcp_servers."+serverName+".required", true)
 }
 
 func codexConfigStringArg(key, value string) string {

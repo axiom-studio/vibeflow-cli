@@ -2016,7 +2016,7 @@ func (m Model) executeLaunch(result WizardResult) tea.Msg {
 			GitRemoteURL: GetGitRemoteURL(workDir),
 			WorkingDir:   workDir,
 		})
-		command = AppendVibeflowInitPrompt(command, provider, initPrompt)
+		command = AppendVibeflowInitPrompt(AppendCodexRequiredMCPFlag(command, provider, m.config.MCPToolName, result.Provider.Env, m.config.OpenShell.Enabled), provider, initPrompt)
 	}
 	command, err = WrapOpenShellCommand(command, m.config.OpenShell)
 	if err != nil {
