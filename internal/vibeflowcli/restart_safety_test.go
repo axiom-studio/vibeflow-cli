@@ -63,6 +63,7 @@ func TestLaunchAndRestartDirectorySafety(t *testing.T) {
 	}
 	state := t.TempDir()
 	t.Setenv("VIBEFLOW_ROOT", state)
+	t.Setenv("CODEX_HOME", t.TempDir()) // the developer's own Codex config must not shape the command
 	socket := fmt.Sprintf("vftest-resume-%d-%d", os.Getpid(), time.Now().UnixNano())
 	tm := NewTmuxManager(socket)
 	t.Cleanup(func() { _, _ = tm.run("kill-server") })

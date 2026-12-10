@@ -414,7 +414,7 @@ func launchCmd() *cobra.Command {
 					if cloudDispatch {
 						initPrompt = BuildVibeflowCloudDispatchInitPrompt(mcpName, sessionProject, p, sessionName)
 					}
-					sessionCommand = AppendVibeflowInitPrompt(command, provider, initPrompt)
+					sessionCommand = AppendVibeflowInitPrompt(AppendCodexRequiredMCPFlag(command, provider, mcpName, sessionEnv, openShellCfg.Enabled), provider, initPrompt)
 				}
 				sessionCommand, err = WrapOpenShellCommand(sessionCommand, openShellCfg)
 				if err != nil {
@@ -1041,6 +1041,11 @@ func restartSession(meta SessionMeta, cfg *Config, tmux *TmuxManager, store *Sto
 	projectName := meta.Project
 	if projectName == "" {
 		projectName = cfg.DefaultProject
+	}
+	// A picker resume continues a vibeflow conversation that still needs its
+	// VibeFlow tools, so it gets the flag even without an init prompt.
+	if meta.SessionType == "vibeflow" {
+		command = AppendCodexRequiredMCPFlag(command, provider, meta.MCPToolName, sessionEnv, openShellValue(meta.OpenShell).Enabled)
 	}
 	if meta.SessionType == "vibeflow" && !picker {
 		// Re-register with the same identity the session was launched with.

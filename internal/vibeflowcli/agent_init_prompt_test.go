@@ -435,6 +435,96 @@ func TestAppendCodexGatewayProviderFlags_OrderingWithInitPrompt(t *testing.T) {
 	}
 }
 
+// writeCodexHome creates a CODEX_HOME holding config.toml with content.
+func writeCodexHome(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestAppendCodexRequiredMCPFlag(t *testing.T) {
+	const vibeflowServer = "[mcp_servers.vibeflow]\nurl = \"https://example.test/rest/v1/vibeflow/mcp\"\nbearer_token_env_var = \"MCP_TOKEN\"\n"
+	const required = ` -c mcp_servers.vibeflow.required=true`
+	tests := []struct {
+		name      string
+		provider  string
+		server    string
+		config    string // "" = no config.toml
+		sandboxed bool
+		want      string
+	}{
+		{name: "codex with the server defined", provider: "codex", server: "vibeflow", config: vibeflowServer, want: "codex --yolo" + required},
+		{name: "empty server name means the default server", provider: "codex", server: "", config: vibeflowServer, want: "codex --yolo" + required},
+		{name: "server defined only through tool sub-tables", provider: "codex", server: "vibeflow", config: "[mcp_servers.vibeflow.tools.get_todo]\napproval_mode = \"approve\"\n", want: "codex --yolo" + required},
+		{name: "quoted section header", provider: "codex", server: "vibeflow", config: "[mcp_servers.\"vibeflow\"]\nurl = \"https://example.test\"\n", want: "codex --yolo" + required},
+		{name: "renamed server", provider: "codex", server: "vibeflow-uat", config: "[mcp_servers.vibeflow-uat]\nurl = \"https://example.test\"\n", want: "codex --yolo -c mcp_servers.vibeflow-uat.required=true"},
+		{name: "server not defined: an override would be a fatal Codex config error", provider: "codex", server: "vibeflow", config: "[mcp_servers.other]\nurl = \"https://example.test\"\n", want: "codex --yolo"},
+		{name: "server name only as a prefix of another", provider: "codex", server: "vibeflow", config: "[mcp_servers.vibeflow-uat]\nurl = \"https://example.test\"\n", want: "codex --yolo"},
+		{name: "no Codex config", provider: "codex", server: "vibeflow", config: "", want: "codex --yolo"},
+		{name: "inline mcp_servers table is left alone", provider: "codex", server: "vibeflow", config: "mcp_servers = { vibeflow = { url = \"https://example.test\" } }\n", want: "codex --yolo"},
+		{name: "OpenShell sandbox: host config is not the sandbox's", provider: "codex", server: "vibeflow", config: vibeflowServer, sandboxed: true, want: "codex --yolo"},
+		{name: "other providers unchanged", provider: "claude", server: "vibeflow", config: vibeflowServer, want: "codex --yolo"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if tc.config != "" {
+				home = writeCodexHome(t, tc.config)
+			}
+			got := AppendCodexRequiredMCPFlag("codex --yolo", tc.provider, tc.server, map[string]string{"CODEX_HOME": home}, tc.sandboxed)
+			if got != tc.want {
+				t.Fatalf("AppendCodexRequiredMCPFlag = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The flag must follow the CODEX_HOME Codex itself will use: the session env
+// first, then the inherited environment, then ~/.codex.
+func TestAppendCodexRequiredMCPFlag_ResolvesCodexHomeLikeCodex(t *testing.T) {
+	const server = "[mcp_servers.vibeflow]\nurl = \"https://example.test\"\n"
+	defined, undefined := writeCodexHome(t, server), writeCodexHome(t, "")
+	const flagged = "codex -c mcp_servers.vibeflow.required=true"
+
+	t.Setenv("CODEX_HOME", undefined)
+	if got := AppendCodexRequiredMCPFlag("codex", "codex", "vibeflow", map[string]string{"CODEX_HOME": defined}, false); got != flagged {
+		t.Errorf("session CODEX_HOME must win over the inherited one: %q", got)
+	}
+	t.Setenv("CODEX_HOME", defined)
+	if got := AppendCodexRequiredMCPFlag("codex", "codex", "vibeflow", nil, false); got != flagged {
+		t.Errorf("inherited CODEX_HOME must be used when the session sets none: %q", got)
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(server), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("HOME", home)
+	if got := AppendCodexRequiredMCPFlag("codex", "codex", "vibeflow", map[string]string{}, false); got != flagged {
+		t.Errorf("~/.codex/config.toml must be used without CODEX_HOME: %q", got)
+	}
+}
+
+func TestAppendCodexRequiredMCPFlag_OrderingWithGatewayAndInitPrompt(t *testing.T) {
+	env := map[string]string{
+		"OPENAI_BASE_URL": "https://gateway.example/rest/v1/llm-gateway/v1",
+		"CODEX_HOME":      writeCodexHome(t, "[mcp_servers.vibeflow]\nurl = \"https://example.test\"\n"),
+	}
+	cmd := AppendCodexGatewayProviderFlags("codex --yolo", "codex", env)
+	cmd = AppendVibeflowInitPrompt(AppendCodexRequiredMCPFlag(cmd, "codex", "vibeflow", env, false), "codex", "hello world")
+	gateway := strings.Index(cmd, `-c 'model_provider="vibeflow_gateway"'`)
+	required := strings.Index(cmd, `-c mcp_servers.vibeflow.required=true`)
+	if gateway < 0 || required < gateway || !strings.HasSuffix(cmd, ` -c mcp_servers.vibeflow.required=true 'hello world'`) {
+		t.Fatalf("want gateway flags, then the required flag, then the init prompt last; got %q", cmd)
+	}
+}
+
 func TestApplyQwenModelPassthrough(t *testing.T) {
 	t.Run("copies shell OPENAI_MODEL for qwen when unset", func(t *testing.T) {
 		t.Setenv("OPENAI_MODEL", "glm-4.6")
