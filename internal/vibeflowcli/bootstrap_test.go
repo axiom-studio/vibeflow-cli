@@ -237,7 +237,7 @@ func TestWriteCodexTOMLServer_UpsertPreservesOtherSections(t *testing.T) {
 	}
 
 	newURL := "https://cloud.example/rest/v1/vibeflow/mcp"
-	action, backup, err := writeCodexTOMLServer(path, "vibeflow", newURL)
+	action, backup, err := writeCodexTOMLServer(path, "vibeflow", newURL, "K-1")
 	if err != nil {
 		t.Fatalf("writeCodexTOMLServer: %v", err)
 	}
@@ -256,6 +256,14 @@ func TestWriteCodexTOMLServer_UpsertPreservesOtherSections(t *testing.T) {
 	if strings.Contains(content, "old.example") {
 		t.Errorf("old vibeflow url not replaced:\n%s", content)
 	}
+	// The env-var reference is replaced by the key for vibeflow only; the
+	// sibling servers keep theirs.
+	if !strings.Contains(content, `http_headers = { Authorization = "Bearer K-1" }`) {
+		t.Errorf("vibeflow Authorization header missing:\n%s", content)
+	}
+	if got := strings.Count(content, `bearer_token_env_var = "MCP_TOKEN"`); got != 2 {
+		t.Errorf("bearer_token_env_var lines = %d, want 2 (siblings only):\n%s", got, content)
+	}
 	for _, want := range []string{"[mcp_servers.vibeflow-uat]", "uat.example", "[mcp_servers.vflocal]", "localhost:8082"} {
 		if !strings.Contains(content, want) {
 			t.Errorf("sibling content %q lost:\n%s", want, content)
@@ -266,7 +274,7 @@ func TestWriteCodexTOMLServer_UpsertPreservesOtherSections(t *testing.T) {
 func TestWriteCodexTOMLServer_CreatesFileWhenAbsent(t *testing.T) {
 	withTempRoot(t)
 	path := filepath.Join(t.TempDir(), "nested", "config.toml")
-	action, backup, err := writeCodexTOMLServer(path, "vibeflow", "https://cloud.example/rest/v1/vibeflow/mcp")
+	action, backup, err := writeCodexTOMLServer(path, "vibeflow", "https://cloud.example/rest/v1/vibeflow/mcp", "K-1")
 	if err != nil {
 		t.Fatalf("writeCodexTOMLServer: %v", err)
 	}
@@ -277,8 +285,13 @@ func TestWriteCodexTOMLServer_CreatesFileWhenAbsent(t *testing.T) {
 		t.Errorf("a newly-created file should have no backup, got %q", backup)
 	}
 	data, _ := os.ReadFile(path)
-	if got := parseCodexBearerTokenEnvVar(string(data)); got != "MCP_TOKEN" {
-		t.Errorf("bearer_token_env_var = %q, want MCP_TOKEN\n%s", got, data)
+	want := "[mcp_servers.vibeflow]\nurl = \"https://cloud.example/rest/v1/vibeflow/mcp\"\nhttp_headers = { Authorization = \"Bearer K-1\" }\n"
+	if string(data) != want {
+		t.Errorf("config =\n%s\nwant\n%s", data, want)
+	}
+	// The key is on disk, so the file must be owner-only.
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("config mode = %v, %v; want 0600", info.Mode().Perm(), err)
 	}
 }
 
@@ -286,10 +299,10 @@ func TestWriteCodexTOMLServer_Idempotent(t *testing.T) {
 	withTempRoot(t)
 	path := filepath.Join(t.TempDir(), "config.toml")
 	url := "https://cloud.example/rest/v1/vibeflow/mcp"
-	if _, _, err := writeCodexTOMLServer(path, "vibeflow", url); err != nil {
+	if _, _, err := writeCodexTOMLServer(path, "vibeflow", url, "K-1"); err != nil {
 		t.Fatal(err)
 	}
-	action, backup, err := writeCodexTOMLServer(path, "vibeflow", url)
+	action, backup, err := writeCodexTOMLServer(path, "vibeflow", url, "K-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,6 +311,59 @@ func TestWriteCodexTOMLServer_Idempotent(t *testing.T) {
 	}
 	if backup != "" {
 		t.Errorf("unchanged re-run should not back up, got %q", backup)
+	}
+}
+
+// Re-running setup over the entry earlier versions wrote must swap the
+// env-var reference for the key, keep the user's per-tool approvals, and
+// leave nothing for launches to demand.
+func TestWriteCodexTOMLServer_UpgradesEnvVarEntry(t *testing.T) {
+	withTempRoot(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	old := "model = \"gpt-5\"\n\n[mcp_servers.vibeflow]\nurl = \"https://cloud.example/rest/v1/vibeflow/mcp\"\nbearer_token_env_var = \"MCP_TOKEN\"\n\n" +
+		"[mcp_servers.vibeflow.tools.list_issues]\napproval_mode = \"approve\"\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	action, backup, err := writeCodexTOMLServer(path, "vibeflow", "https://cloud.example/rest/v1/vibeflow/mcp", "K-1")
+	if err != nil || action != "updated" || backup == "" {
+		t.Fatalf("upgrade: action=%q backup=%q err=%v", action, backup, err)
+	}
+	data, _ := os.ReadFile(path)
+	want := "model = \"gpt-5\"\n\n[mcp_servers.vibeflow]\nurl = \"https://cloud.example/rest/v1/vibeflow/mcp\"\nhttp_headers = { Authorization = \"Bearer K-1\" }\n\n" +
+		"[mcp_servers.vibeflow.tools.list_issues]\napproval_mode = \"approve\"\n"
+	if string(data) != want {
+		t.Fatalf("upgraded config =\n%s\nwant\n%s", data, want)
+	}
+
+	// A new key replaces the old one; nothing else moves.
+	if action, _, err := writeCodexTOMLServer(path, "vibeflow", "https://cloud.example/rest/v1/vibeflow/mcp", "K-2"); err != nil || action != "updated" {
+		t.Fatalf("key rotation: action=%q err=%v", action, err)
+	}
+	data, _ = os.ReadFile(path)
+	if string(data) != strings.Replace(want, "K-1", "K-2", 1) {
+		t.Fatalf("rotated config =\n%s", data)
+	}
+
+	// No bearer_token_env_var left, so a vibeflow-cli launch no longer
+	// requires MCP_TOKEN for Codex.
+	t.Setenv("MCP_TOKEN", "")
+	if env, missing := ResolveProviderEnvVars(&Config{}, "codex"); missing != "" || len(env) != 0 {
+		t.Errorf("ResolveProviderEnvVars(codex) = %v, missing %q; want nothing", env, missing)
+	}
+}
+
+func TestTOMLBasicString(t *testing.T) {
+	for in, want := range map[string]string{
+		"Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig": `"Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig"`,
+		`a"b\c`:                               `"a\"b\\c"`,
+		"tab\tnl\ndel\x7f":                    `"tab\u0009nl\u000Adel\u007F"`,
+		"":                                    `""`,
+		"ünï":                                 `"ünï"`,
+	} {
+		if got := tomlBasicString(in); got != want {
+			t.Errorf("tomlBasicString(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 
@@ -887,8 +953,13 @@ func TestBootstrapAndUninstall_EndToEnd(t *testing.T) {
 	if !strings.Contains(string(codexData), wantURL) {
 		t.Errorf("codex config missing endpoint:\n%s", codexData)
 	}
-	if got := parseCodexBearerTokenEnvVar(string(codexData)); got != "MCP_TOKEN" {
-		t.Errorf("codex bearer_token_env_var = %q, want MCP_TOKEN", got)
+	// Codex gets the key itself, so a codex started outside vibeflow-cli
+	// connects without MCP_TOKEN.
+	if !strings.Contains(string(codexData), `http_headers = { Authorization = "Bearer K-123" }`) {
+		t.Errorf("codex config missing the Authorization header:\n%s", codexData)
+	}
+	if got := parseCodexBearerTokenEnvVar(string(codexData)); got != "" {
+		t.Errorf("codex bearer_token_env_var = %q, want none", got)
 	}
 
 	// Uninstall removes the entry from every agent.

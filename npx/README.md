@@ -41,9 +41,11 @@ It will:
    than the key itself. Six of the seven JSON agents also get the 300000 ms
    client timeout; **Claude CLI deliberately gets none**, because it honors the
    `MCP_TIMEOUT` environment variable instead (bootstrap prints a note about
-   this). Codex uses TOML with `bearer_token_env_var`. Claude Desktop is the one
-   exception that stores the real key, in its own `env` block at mode 0600 —
-   it is a GUI app, so it cannot receive a variable injected at launch.
+   this). Two agents store the real key instead, each in a file written at
+   mode 0600: Claude Desktop, in its own `env` block, because it is a GUI app
+   and cannot receive a variable injected at launch; and Codex, as an
+   `Authorization` header in `~/.codex/config.toml`, so `codex` started
+   straight from a shell connects too.
 
 ## Options
 

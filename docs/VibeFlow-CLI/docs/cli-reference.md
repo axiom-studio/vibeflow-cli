@@ -303,7 +303,7 @@ Prior finding evidence is bounded to 20 additional pages and 2 MiB; up to 100 re
 #### VibeFlow access in reviews
 
 A review or answer never runs with your VibeFlow token.
-The runner removes `MCP_TOKEN`, `VIBEFLOW_TOKEN` and any variable holding your token's value from the harness's environment, so a VibeFlow MCP server that `vibeflow bootstrap` installed (it reads `${MCP_TOKEN}`) cannot sign in as you.
+The runner removes `MCP_TOKEN`, `VIBEFLOW_TOKEN` and any variable holding your token's value from the harness's environment, so a VibeFlow MCP server that `vibeflow bootstrap` installed (it reads `${MCP_TOKEN}`) cannot sign in as you. Codex's entry carries the key itself, so for Codex every configured server is disabled by name instead (table below).
 When the repository's review settings share VibeFlow project data (axiomcloud **Use this project's VibeFlow data in reviews and answers**), the server sends each review attempt, and each answer to someone who can see the project, a read-only credential for that one project, valid until the attempt ends and for at most an hour.
 The VibeFlow server refuses every write, every other project and every list that does not name the project.
 Without that credential (the setting is off, the asker cannot see the project, or the server is older) the agent starts with no VibeFlow MCP server.

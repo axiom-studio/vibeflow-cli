@@ -44,8 +44,9 @@ const mcpEndpointPath = "/rest/v1/vibeflow/mcp"
 // the VibeFlow MCP bearer token. vibeflow-cli already injects it at launch for
 // all providers (see WithMCPTokenEnv), and bootstrap stores the api key into
 // the vibeflow-cli config's APIToken so it becomes this value. The token is
-// therefore never written into the per-agent config files (except Claude
-// Desktop, whose GUI does not inherit the launching shell's environment).
+// therefore never written into the per-agent config files, except Claude
+// Desktop, whose GUI does not inherit the launching shell's environment, and
+// Codex, which is commonly started from a plain shell (writeCodexTOMLServer).
 const mcpTokenEnvVar = "MCP_TOKEN"
 
 // mcpBearerRef is the substitution string written into agent config headers.
@@ -163,7 +164,7 @@ func claudeDesktopEntry(url, apiKey string) map[string]any {
 // ("created" | "updated" | "unchanged").
 func (a bootstrapAgent) install(path, serverName, url, apiKey string) (action, backup string, err error) {
 	if a.codex {
-		return writeCodexTOMLServer(path, serverName, url)
+		return writeCodexTOMLServer(path, serverName, url, apiKey)
 	}
 	return writeJSONMCPServer(path, serverName, a.entry(url, apiKey))
 }
@@ -542,9 +543,15 @@ func equalJSON(a, b any) bool {
 // --- Codex TOML helpers (line-based; no external dependency) ---
 
 // writeCodexTOMLServer upserts a [mcp_servers.<name>] section into the Codex
-// TOML config, preserving every other section, key, comment, and ordering. The
-// token is referenced via bearer_token_env_var=MCP_TOKEN, never written to disk.
-func writeCodexTOMLServer(path, serverName, url string) (action, backup string, err error) {
+// TOML config, preserving every other section, key, comment, and ordering.
+//
+// The api key is written as a static Authorization header rather than
+// referenced through bearer_token_env_var: a codex started from a plain shell
+// has no MCP_TOKEN, and Codex's shared background server keeps the
+// environment it started with, so an env-var reference fails outside
+// vibeflow-cli until the user exports the token and restarts that server.
+// The file is written owner-only (writeConfigFileWithBackup).
+func writeCodexTOMLServer(path, serverName, url, apiKey string) (action, backup string, err error) {
 	existed := ConfigFileExists(path)
 	content := ""
 	if existed {
@@ -557,7 +564,7 @@ func writeCodexTOMLServer(path, serverName, url string) (action, backup string, 
 	header := codexSectionHeader(serverName)
 	body := []string{
 		fmt.Sprintf("url = %q", url),
-		fmt.Sprintf("bearer_token_env_var = %q", mcpTokenEnvVar),
+		"http_headers = { Authorization = " + tomlBasicString("Bearer "+apiKey) + " }",
 	}
 	updated, changed := upsertTOMLSection(content, header, body)
 	if existed && !changed {
@@ -592,6 +599,26 @@ func removeCodexTOMLServer(path, serverName string) (action, backup string, err 
 		return "", "", err
 	}
 	return "removed", backup, nil
+}
+
+// tomlBasicString quotes s as a TOML basic string. Unlike Go's %q it never
+// emits \x escapes, which TOML rejects, so any key yields a loadable config.
+func tomlBasicString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func codexSectionHeader(serverName string) string {
@@ -884,7 +911,8 @@ initial vibeflow-cli config.
 You will be prompted for which agents to configure (%s) unless --agents or --all
 is supplied. Each agent's config references the token via the MCP_TOKEN
 environment variable, which vibeflow-cli injects at launch; the --api-key value
-is stored in the vibeflow-cli config.`, strings.Join(agentLabels(bootstrapAgents()), ", ")),
+is stored in the vibeflow-cli config. Codex and Claude Desktop get the key in
+their own config instead, so they also work when started directly.`, strings.Join(agentLabels(bootstrapAgents()), ", ")),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			apiKey = strings.TrimSpace(apiKey)
 			if apiKey == "" {
