@@ -433,6 +433,36 @@ func (w *reviewWatch) newProgress(p *reviewReceipt) *reviewAttemptProgress {
 func (w *reviewWatch) prefix() string {
 	return fmt.Sprintf("/projects/%d/pr-review-runners/%s", w.options.ProjectID, w.state.ID)
 }
+
+// reportRepositorySize sends the head's measured size to the cloud, which
+// answers from the organization's plan. A refusal stops the attempt with the
+// cloud's reason, which the PR then shows. Only servers that ask for the
+// report get it; one that still lacks the endpoint (404 or 405) does not
+// limit by plan, so the review goes on.
+func (w *reviewWatch) reportRepositorySize(ctx context.Context, p *reviewReceipt, headSHA string, bytes int64, files int) error {
+	var answer struct {
+		Allowed bool   `json:"allowed"`
+		Reason  string `json:"reason"`
+	}
+	body := map[string]any{"head_sha": headSHA, "bytes": bytes, "files": files}
+	err := w.client.reviewRequest(ctx, "POST", w.attemptPath(p)+"/repository-size", body, &answer)
+	var status *reviewHTTPError
+	if errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusMethodNotAllowed) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if answer.Allowed {
+		return nil
+	}
+	reason := strings.TrimSpace(answer.Reason)
+	if reason == "" {
+		reason = "this repository is larger than the organization's plan reviews"
+	}
+	return reviewReportable("%s", reason)
+}
+
 func (w *reviewWatch) attemptPath(p *reviewReceipt) string {
 	return w.prefix() + "/jobs/" + url.PathEscape(p.JobID) + "/attempts/" + url.PathEscape(p.Execution.Attempt.ID)
 }
@@ -1203,6 +1233,11 @@ func (w *reviewWatch) execute(parent context.Context, p *reviewReceipt) (_ json.
 		// proxy with the CLI's VibeFlow API token, which the proxy re-authorizes
 		// against the live attempt on every request.
 		proxy = append(proxy, reviewGitProxy{URL: strings.TrimRight(w.client.baseURL, "/") + "/rest/v1/vibeflow" + w.attemptPath(p) + "/git", Token: w.client.token})
+	}
+	if !p.Execution.isQuestion() && p.Execution.RepositorySizeCheck {
+		p.Execution.checkRepositorySize = func(ctx context.Context, headSHA string, bytes int64, files int) error {
+			return w.reportRepositorySize(ctx, p, headSHA, bytes, files)
+		}
 	}
 	if err := prepareReviewCheckout(ctx, w.options.Repository, root, p.Execution, proxy...); err != nil {
 		return nil, err
