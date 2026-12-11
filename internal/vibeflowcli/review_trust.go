@@ -16,8 +16,11 @@ import (
 // pre-answers the question for the worktree in the harness's own config, the
 // same entry the harness saves when the user accepts (verified 2026-09-30
 // against Claude Code 2.1.285 and codex-cli 0.159.2), and forgets it at
-// cleanup. Codex's `-c` override is not used: with any `-c`, codex 0.159.2
-// fails its interactive bootstrap with HTTP 401.
+// cleanup. Codex trust stays in config.toml, the entry Codex itself saves.
+// Interactive Codex reviews do take `-c` overrides (MCP servers, hooks):
+// rechecked 2026-12-11 with a ChatGPT login, codex-cli 0.159.2, 0.160.0 and
+// 0.175.0 start and answer with them, with no HTTP 401 (an earlier note here
+// said any `-c` made 0.159.2 fail that way).
 
 // trustReviewWorktree pre-accepts folder trust for dir, as the harness sees
 // it (symlinks resolved).

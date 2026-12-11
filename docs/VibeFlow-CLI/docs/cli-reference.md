@@ -195,7 +195,7 @@ The CLI pre-accepts folder trust for each disposable review worktree for these h
 | Harness | How the worktree is trusted |
 |---------|-----------------------------|
 | `claude` | Interactive runs set `projects["<worktree>"].hasTrustDialogAccepted` in Claude's config (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`); cleanup removes every entry inside the review directory, including the one Claude adds for the worktree's repository. Headless `claude -p` does not ask. |
-| `codex` | Interactive runs add a `[projects."<worktree>"]` table with `trust_level = "trusted"` to Codex's `config.toml` (`$CODEX_HOME`, by default `~/.codex`); cleanup removes it. A `-c` override is not used because codex 0.159.2 then fails its interactive start with HTTP 401. |
+| `codex` | Interactive runs add a `[projects."<worktree>"]` table with `trust_level = "trusted"` to Codex's `config.toml` (`$CODEX_HOME`, by default `~/.codex`); cleanup removes it. |
 | `copilot` | The worktree is added to `trustedFolders` in `~/.copilot/config.json`, as for a persona launch. |
 | `gemini` | `GEMINI_CLI_TRUST_WORKSPACE=true`. |
 | `cursor` | `--trust` in headless runs only; interactive Cursor can still ask to trust the worktree. |
@@ -270,6 +270,9 @@ Its MCP servers are never yours, in either mode: it starts with `--strict-mcp-co
 Personal mode loads your user settings only, never the repository's: Vera's Claude Code starts with `--setting-sources user`, so the review checkout's `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, which the pull request's author controls, are not loaded and their hooks and MCP servers never run.
 The other harnesses have no switch that ignores their workspace configuration, so Vera refuses a review whose head adds or changes it, with a reason that names the file: `.codex/` for codex, `.gemini/` or `.env` for gemini, `.qwen/` or `.env` for qwen, `.cursor/` for cursor, `.kiro/` or `.amazonq/` for kiro, and `.github/copilot/`, `.github/hooks/`, `.mcp.json` or `.vscode/mcp.json` for copilot.
 Configuration identical to the target branch's is the repository's own and is allowed; review any other such pull request with the `claude` harness.
+An interactive Codex review starts with hooks off (`-c features.hooks=false`), so the repository's `.codex/hooks.json` never runs and Codex never stops on its hook-trust question in the new review worktree; Codex cannot turn off only the repository's hooks, so your own Codex hooks do not run in that review either.
+Without other `-c` overrides from Vera, Codex 0.160 and later also get `--no-daemon`, so a running Codex background server never asks to restart with different features.
+A headless Codex review (`codex exec`) already skips hooks you have not trusted, without asking, and is unchanged.
 
 `--isolated` starts Vera's Claude Code with `--setting-sources ""`.
 It loads no user settings and none of the review checkout's own project settings, while keeping your normal Claude login.

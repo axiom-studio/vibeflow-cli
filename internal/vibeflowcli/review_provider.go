@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -446,6 +448,70 @@ func reviewEnvList(env map[string]string) []string {
 	return list
 }
 
+// reviewCodexNoHooksArgs turn Codex hooks off for an interactive review. The
+// checkout's .codex/hooks.json loads with the trusted review worktree, and
+// Codex 0.139+ asks whether to trust hooks at each new location before the
+// first turn, so every review would stop on that question; hooks the user
+// trusted elsewhere would still be shell commands the repository's author
+// wrote. Codex has no switch for project hooks alone, so the user's own hooks
+// are off too. `codex exec` skips untrusted hooks without asking, so headless
+// reviews need nothing. Verified 2026-12-11 on Codex 0.100.0 to 0.175.0:
+// accepted by all, no prompt and no hook ran; with a ChatGPT login, 0.159.2,
+// 0.160.0 and 0.175.0 also reached the model with it (no HTTP 401). --disable
+// hooks and --dangerously-bypass-hook-trust stop Codex 0.120.0 and older from
+// starting.
+var reviewCodexNoHooksArgs = []string{"-c", "features.hooks=false"}
+
+// reviewCodexBackgroundServer is the first Codex version whose TUI attaches to
+// a shared background server and accepts --no-daemon.
+var reviewCodexBackgroundServer = [3]int{0, 160, 0}
+
+// reviewCodexInteractiveArgs is what an interactive Codex review adds after
+// the binary. A feature override alone does not keep Codex 0.165+ off a
+// running background server started with other features: it asks whether to
+// restart that server instead (verified on 0.165.0 and 0.175.0). Vera's MCP
+// overrides already make Codex run in-process; without them, --no-daemon
+// does, on the versions that have it.
+func reviewCodexInteractiveArgs(binary string, mcpArgs []string) []string {
+	args := append([]string{}, reviewCodexNoHooksArgs...)
+	if len(mcpArgs) > 0 {
+		return args
+	}
+	if version, ok := parseCodexVersion(reviewHarnessVersion(binary)); ok && !versionBefore(version, reviewCodexBackgroundServer) {
+		args = append(args, "--no-daemon")
+	}
+	return args
+}
+
+var codexVersionPattern = regexp.MustCompile(`^codex-cli (\d+)\.(\d+)\.(\d+)`)
+
+// parseCodexVersion reads `codex --version` output such as "codex-cli 0.175.0".
+func parseCodexVersion(output string) ([3]int, bool) {
+	m := codexVersionPattern.FindStringSubmatch(strings.TrimSpace(output))
+	if m == nil {
+		return [3]int{}, false
+	}
+	var v [3]int
+	for i := range v {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return [3]int{}, false
+		}
+		v[i] = n
+	}
+	return v, true
+}
+
+// versionBefore reports whether a is an earlier version than b.
+func versionBefore(a, b [3]int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return false
+}
+
 // makeReviewSpecInteractive turns a prepared headless review into the
 // harness's normal interactive UI, launched exactly like a persona: its launch
 // template with full permissions, and the review task as the initial prompt.
@@ -469,6 +535,9 @@ func makeReviewSpecInteractive(spec *reviewChildSpec, cfg *Config, provider, mod
 	}
 	if readOnly && provider == "claude" {
 		front = append(front, reviewReadOnlyClaudeArgs...) // See reviewReadOnlyClaudeArgs.
+	}
+	if provider == "codex" {
+		front = append(front, reviewCodexInteractiveArgs(spec.Binary, spec.MCPArgs)...)
 	}
 	if len(front) > 0 {
 		for _, binary := range []string{shellQuote(spec.Binary), spec.Binary} {
