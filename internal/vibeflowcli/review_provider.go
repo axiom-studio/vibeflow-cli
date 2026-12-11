@@ -456,8 +456,10 @@ func reviewEnvList(env map[string]string) []string {
 // wrote. Codex has no switch for project hooks alone, so the user's own hooks
 // are off too. `codex exec` skips untrusted hooks without asking, so headless
 // reviews need nothing. Verified 2026-12-11 on Codex 0.100.0 to 0.175.0:
-// accepted by all, no prompt and no hook ran; --disable hooks and
-// --dangerously-bypass-hook-trust stop Codex 0.120.0 and older from starting.
+// accepted by all, no prompt and no hook ran; with a ChatGPT login, 0.159.2,
+// 0.160.0 and 0.175.0 also reached the model with it (no HTTP 401). --disable
+// hooks and --dangerously-bypass-hook-trust stop Codex 0.120.0 and older from
+// starting.
 var reviewCodexNoHooksArgs = []string{"-c", "features.hooks=false"}
 
 // reviewCodexBackgroundServer is the first Codex version whose TUI attaches to
