@@ -136,12 +136,7 @@ func launchCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("resolve working directory: %w", err)
 			}
-			// Kept alongside workDir so the status bar can mark the session as
-			// running in a worktree (#4671). NOTE: this launch path still does not
-			// persist it onto SessionMeta the way the TUI path does, so a restart of
-			// a CLI-launched worktree session loses the marker. Pre-existing gap,
-			// left alone here because SessionMeta.WorktreePath also drives
-			// --cleanup-worktree removal.
+			// Keep the worktree path for status, restart and explicit cleanup.
 			sessionWorktreePath := ""
 
 			if worktree && wm == nil {
@@ -459,6 +454,7 @@ func launchCmd() *cobra.Command {
 					Persona:           p,
 					Branch:            branch,
 					WorkingDir:        workDir,
+					WorktreePath:      sessionWorktreePath,
 					VibeFlowSessionID: sessionName,
 					SessionType:       effectiveSessionType,
 					DispatchMode:      mapCloudDispatchMode(cloudDispatch),
@@ -799,21 +795,9 @@ func killCmd() *cobra.Command {
 			cache := NewSessionCache()
 
 			name := args[0]
-			if err := tmux.KillSession(name); err != nil {
+			if err := killManagedSession(name, cleanupWorktree, tmux, store, cache, wm); err != nil {
 				return fmt.Errorf("kill session: %w", err)
 			}
-
-			if meta, found, _ := store.Get(name); found {
-				// Session file is intentionally kept so the session ID can
-				// be reused on next launch via stale conflict detection.
-				if cleanupWorktree && meta.WorktreePath != "" && wm != nil {
-					if err := wm.Remove(meta.WorktreePath, true); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: failed to remove worktree: %v\n", err)
-					}
-				}
-				_ = store.Remove(name)
-			}
-			_ = cache.Remove(name)
 
 			fmt.Printf("Session %q killed.\n", name)
 			return nil
@@ -821,6 +805,40 @@ func killCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&cleanupWorktree, "cleanup-worktree", false, "Also remove the git worktree")
 	return cmd
+}
+
+// Resolve both the ID printed by launch and the names shown by list before
+// killing the pane or removing metadata. tmux names include the provider.
+func killManagedSession(name string, cleanupWorktree bool, tmux *TmuxManager, store *Store, cache *SessionCache, wm *WorktreeManager) error {
+	metas, err := store.List()
+	if err != nil {
+		return fmt.Errorf("read store: %w", err)
+	}
+	target := name
+	var meta SessionMeta
+	for _, candidate := range metas {
+		if candidate.Name == name || candidate.TmuxSession == name || strings.TrimPrefix(candidate.TmuxSession, sessionPrefix) == name {
+			meta = candidate
+			target = candidate.TmuxSession
+			break
+		}
+	}
+	// tmux otherwise accepts abbreviations that can select an unrelated session.
+	if _, err := tmux.run("kill-session", "-t", "="+tmux.ensurePrefix(target)); err != nil {
+		return err
+	}
+	if meta.Name != "" {
+		if cleanupWorktree && meta.WorktreePath != "" && wm != nil {
+			if err := wm.RemoveIfClean(meta.WorktreePath); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: failed to remove worktree: %v\n", err)
+			}
+		}
+		name = meta.Name
+		if err := store.Remove(name); err != nil {
+			return err
+		}
+	}
+	return cache.Remove(name)
 }
 
 // --- delete (alias for kill) ---
@@ -843,21 +861,9 @@ func deleteCmd() *cobra.Command {
 			cache := NewSessionCache()
 
 			name := args[0]
-			if err := tmux.KillSession(name); err != nil {
+			if err := killManagedSession(name, cleanupWorktree, tmux, store, cache, wm); err != nil {
 				return fmt.Errorf("delete session: %w", err)
 			}
-
-			if meta, found, _ := store.Get(name); found {
-				// Session file is intentionally kept so the session ID can
-				// be reused on next launch via stale conflict detection.
-				if cleanupWorktree && meta.WorktreePath != "" && wm != nil {
-					if err := wm.Remove(meta.WorktreePath, true); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: failed to remove worktree: %v\n", err)
-					}
-				}
-				_ = store.Remove(name)
-			}
-			_ = cache.Remove(name)
 
 			fmt.Printf("Session %q deleted.\n", name)
 			return nil
