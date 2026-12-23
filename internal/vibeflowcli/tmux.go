@@ -717,9 +717,40 @@ func (tm *TmuxManager) paneID(fullName string) (string, error) {
 	return id, nil
 }
 
+// statusSectionMark separates the per-key output of captureSessionStatus's
+// batched show-options sequence. An unset option prints nothing, so each key's
+// section needs its own marker for the values to stay aligned with the keys.
+const statusSectionMark = "@@vibeflow-status-section@@"
+
 // captureSessionStatus reads the per-session status-bar options so they can be
-// re-applied after the session is recreated during Restore.
+// re-applied after the session is recreated during Restore. All keys are read
+// in one tmux command sequence: one tmux process per key made opening a
+// workbench of many sessions measurably slower.
 func (tm *TmuxManager) captureSessionStatus(fullName string) map[string]string {
+	args := make([]string, 0, len(workbenchStatusKeys)*11)
+	for i, k := range workbenchStatusKeys {
+		if i > 0 {
+			args = append(args, ";")
+		}
+		args = append(args, "display-message", "-p", statusSectionMark, ";", "show-options", "-t", fullName, "-v", k)
+	}
+	out, err := tm.run(args...)
+	sections := strings.Split(out, statusSectionMark+"\n")
+	if err != nil || len(sections) != len(workbenchStatusKeys)+1 || sections[0] != "" {
+		// A failed or unexpected batch: read each key on its own.
+		return tm.captureSessionStatusEach(fullName)
+	}
+	vals := make(map[string]string, len(workbenchStatusKeys))
+	for i, k := range workbenchStatusKeys {
+		if v := strings.TrimRight(sections[i+1], "\n"); v != "" {
+			vals[k] = v
+		}
+	}
+	return vals
+}
+
+// captureSessionStatusEach reads the status-bar options one tmux call per key.
+func (tm *TmuxManager) captureSessionStatusEach(fullName string) map[string]string {
 	vals := make(map[string]string, len(workbenchStatusKeys))
 	for _, k := range workbenchStatusKeys {
 		out, err := tm.run("show-options", "-t", fullName, "-v", k)
@@ -733,8 +764,26 @@ func (tm *TmuxManager) captureSessionStatus(fullName string) map[string]string {
 	return vals
 }
 
-// applySessionStatus re-applies captured status-bar options to a session.
+// applySessionStatus re-applies captured status-bar options to a session, in
+// one tmux command sequence. tmux stops a sequence at its first failing
+// command, so a failed batch is retried one option at a time, keeping each
+// option independent of the others.
 func (tm *TmuxManager) applySessionStatus(fullName string, vals map[string]string) {
+	var args []string
+	for _, k := range workbenchStatusKeys {
+		if v, ok := vals[k]; ok {
+			if len(args) > 0 {
+				args = append(args, ";")
+			}
+			args = append(args, "set-option", "-t", fullName, k, v)
+		}
+	}
+	if len(args) == 0 {
+		return
+	}
+	if _, err := tm.run(args...); err == nil {
+		return
+	}
 	for _, k := range workbenchStatusKeys {
 		if v, ok := vals[k]; ok {
 			_, _ = tm.run("set-option", "-t", fullName, k, v)
@@ -1169,19 +1218,23 @@ func (c *WorkbenchComposition) Restore() error {
 			continue
 		}
 		// Recreate the session by name with a throwaway shell pane, move the
-		// agent pane back in, then drop the throwaway.
-		if _, err := tm.run("new-session", "-d", "-s", s.name); err != nil {
+		// agent pane back in, then drop the throwaway. new-session prints the
+		// throwaway's pane id, saving a lookup per session.
+		out, err := tm.run("new-session", "-d", "-s", s.name, "-P", "-F", "#{pane_id}")
+		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("recreate %q: %w", s.name, err)
 			}
 			continue
 		}
-		ph, err := tm.paneID(s.name)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
+		ph := strings.TrimSpace(out)
+		if !strings.HasPrefix(ph, "%") {
+			if ph, err = tm.paneID(s.name); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
-			continue
 		}
 		if _, err := tm.run(joinPaneArgs(s.paneID, s.name)...); err != nil {
 			if firstErr == nil {
