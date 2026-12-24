@@ -603,6 +603,83 @@ func TestComposeWorkbench_RoundTrip(t *testing.T) {
 	}
 }
 
+// TestComposeWorkbench_StatusBarSurvivesRoundTrip checks that the status-bar
+// options read and re-applied in single tmux command sequences come back
+// exactly as they were: values carrying tmux's command separator, quotes and
+// formats, a multi-line value, and a key left unset (which must stay unset).
+func TestComposeWorkbench_StatusBarSurvivesRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	tm := NewTmuxManager("vftest-workbench-status-" + itoa(os.Getpid()))
+	_, _ = tm.run("kill-server")
+	defer func() { _, _ = tm.run("kill-server") }()
+	if err := tm.EnsureServer(); err != nil {
+		t.Skipf("cannot start tmux server: %v", err)
+	}
+	dir := t.TempDir()
+	var full []string
+	for _, n := range []string{"a", "b", "c"} {
+		if err := tm.CreateSessionWithOpts(SessionOpts{Name: n, Provider: "claude", WorkDir: dir, Command: "sleep 300"}); err != nil {
+			t.Fatalf("create session %s: %v", n, err)
+		}
+		fn := tm.FullSessionName("claude", n)
+		if err := tm.ConfigureStatusBar(fn, StatusBarOpts{Provider: "claude", Branch: "feat/x", Project: `p "q" ; r`, Persona: "developer"}); err != nil {
+			t.Fatalf("configure status bar %s: %v", fn, err)
+		}
+		full = append(full, fn)
+	}
+	if _, err := tm.run("set-option", "-t", full[1], "status-right", `#[fg=red] a "b" c;d \; #{session_name}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.run("set-option", "-t", full[1], "status-left", "line one\nline two"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.run("set-option", "-u", "-t", full[2], "status-style"); err != nil {
+		t.Fatal(err)
+	}
+
+	before := map[string]map[string]string{}
+	for _, fn := range full {
+		each := tm.captureSessionStatusEach(fn)
+		if got := tm.captureSessionStatus(fn); !reflect.DeepEqual(got, each) {
+			t.Fatalf("batched capture of %s = %q, want the per-key capture %q", fn, got, each)
+		}
+		before[fn] = each
+	}
+	if _, ok := before[full[2]]["status-style"]; ok {
+		t.Fatalf("status-style of %s should be unset before compose", full[2])
+	}
+	if len(before[full[0]]) != len(workbenchStatusKeys) {
+		t.Fatalf("captured %d status options of %s, want %d: %q", len(before[full[0]]), full[0], len(workbenchStatusKeys), before[full[0]])
+	}
+
+	comp, err := tm.ComposeWorkbench(full, nil)
+	if err != nil {
+		t.Fatalf("ComposeWorkbench: %v", err)
+	}
+	if err := comp.Restore(); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	for _, fn := range full {
+		if got := tm.captureSessionStatusEach(fn); !reflect.DeepEqual(got, before[fn]) {
+			t.Errorf("status of %s after restore = %q, want %q", fn, got, before[fn])
+		}
+	}
+
+	// A missing session reads as no options, as the per-key reads did.
+	if got := tm.captureSessionStatus("vibeflow_no-such-session"); len(got) != 0 {
+		t.Errorf("capture of a missing session = %q, want none", got)
+	}
+	// tmux stops a sequence at its first failure; "status" is the first key, so
+	// the options after it are applied only by the per-option retry.
+	tm.applySessionStatus(full[0], map[string]string{"status": "not-a-choice", "status-left": "also applied", "status-right": "applied"})
+	got := tm.captureSessionStatusEach(full[0])
+	if got["status-left"] != "also applied" || got["status-right"] != "applied" {
+		t.Errorf("after a partly invalid apply, status-left = %q and status-right = %q, want both applied", got["status-left"], got["status-right"])
+	}
+}
+
 func TestWorkbenchPaneTitle(t *testing.T) {
 	if got := workbenchPaneTitle("vibeflow_claude-a"); got != "claude-a" {
 		t.Errorf("workbenchPaneTitle = %q, want claude-a", got)
@@ -1720,5 +1797,17 @@ func TestComposeWorkbench_UserPaneKeptByRestoreSurvivesNextCompose(t *testing.T)
 	}
 	if live := livePanes(t, tm); live[userPane] != workbenchHolderName {
 		t.Errorf("user pane %s = in %q, want it alive in the kept holder", userPane, live[userPane])
+	}
+}
+
+func TestIsPaneID(t *testing.T) {
+	for s, want := range map[string]bool{
+		"%0": true, "%12": true,
+		"": false, "%": false, "12": false, "%1a": false, "%5\nextra": false,
+		"% 5": false, "$1": false, "@3": false,
+	} {
+		if got := isPaneID(s); got != want {
+			t.Errorf("isPaneID(%q) = %v, want %v", s, got, want)
+		}
 	}
 }
