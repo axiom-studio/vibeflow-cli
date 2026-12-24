@@ -1799,3 +1799,15 @@ func TestComposeWorkbench_UserPaneKeptByRestoreSurvivesNextCompose(t *testing.T)
 		t.Errorf("user pane %s = in %q, want it alive in the kept holder", userPane, live[userPane])
 	}
 }
+
+func TestIsPaneID(t *testing.T) {
+	for s, want := range map[string]bool{
+		"%0": true, "%12": true,
+		"": false, "%": false, "12": false, "%1a": false, "%5\nextra": false,
+		"% 5": false, "$1": false, "@3": false,
+	} {
+		if got := isPaneID(s); got != want {
+			t.Errorf("isPaneID(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

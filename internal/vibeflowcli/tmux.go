@@ -717,6 +717,20 @@ func (tm *TmuxManager) paneID(fullName string) (string, error) {
 	return id, nil
 }
 
+// isPaneID reports whether s is exactly a tmux pane id such as "%12". Restore
+// kills the pane it names, so anything else read back from tmux is not used.
+func isPaneID(s string) bool {
+	if len(s) < 2 || s[0] != '%' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // statusSectionMark separates the per-key output of captureSessionStatus's
 // batched show-options sequence. An unset option prints nothing, so each key's
 // section needs its own marker for the values to stay aligned with the keys.
@@ -1228,7 +1242,7 @@ func (c *WorkbenchComposition) Restore() error {
 			continue
 		}
 		ph := strings.TrimSpace(out)
-		if !strings.HasPrefix(ph, "%") {
+		if !isPaneID(ph) {
 			if ph, err = tm.paneID(s.name); err != nil {
 				if firstErr == nil {
 					firstErr = err
